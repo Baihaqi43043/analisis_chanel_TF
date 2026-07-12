@@ -62,12 +62,20 @@ def analyze_file(input_path):
         risk_divisor = RISK_PIPS_CONFIG.get(symbol, RISK_PIPS_CONFIG["DEFAULT_FOREX"])
         pip_value = PIP_VALUE_CONFIG.get(symbol, PIP_VALUE_CONFIG["DEFAULT"])
         
-        if op_type in [0, 4]:
-            sl_plan = entry_price - (risk_divisor / 10)
-            tp_plan = entry_price + (tp_target_pips / 10) if tp_target_pips > 0 else 0
+        # Penyesuaian Skala Harga (Pips ke Point)
+        if symbol == "XAUUSD":
+            price_scale = 10 
+        elif any(jpy in symbol for jpy in ["JPY", "XAGUSD"]):
+            price_scale = 100
         else:
-            sl_plan = entry_price + (risk_divisor / 10)
-            tp_plan = entry_price - (tp_target_pips / 10) if tp_target_pips > 0 else 0
+            price_scale = 10000
+
+        if op_type in [0, 4]: # BUY / BUY STOP
+            sl_plan = entry_price - (risk_divisor / price_scale)
+            tp_plan = entry_price + (tp_target_pips / price_scale) if tp_target_pips > 0 else 0
+        else: # SELL / SELL STOP
+            sl_plan = entry_price + (risk_divisor / price_scale)
+            tp_plan = entry_price - (tp_target_pips / price_scale) if tp_target_pips > 0 else 0
 
         lot = RISK_AMOUNT / (risk_divisor * pip_value)
         rr_ratio = actual_pips / risk_divisor
@@ -88,8 +96,8 @@ def analyze_file(input_path):
         else:
             status = "⚪ CANCELLED" if op_type in [4, 5] else "⚪ BREAKEVEN"; pnl = 0
 
-        if current_balance > peak_balance: peak_balance = current_balance
-        current_dd = peak_balance - current_balance
+        # Absolute Drawdown: Jarak di bawah modal awal (15,000)
+        current_dd = max(0, INITIAL_BALANCE - current_balance)
         if current_dd > max_drawdown: max_drawdown = current_dd
 
         phase_display = current_phase
@@ -101,17 +109,34 @@ def analyze_file(input_path):
             current_phase = "Funded"; current_balance = INITIAL_BALANCE; peak_balance = INITIAL_BALANCE; phase_profit = 0
 
         rows.append([
-            i, tanggal, open_time, close_time, symbol, {0:"BUY",1:"SELL",4:"BUY STOP",5:"SELL STOP"}.get(op_type, op_type),
-            f"{entry_price:.2f}", f"{sl_plan:.2f}", f"{tp_plan:.2f}" if tp_plan > 0 else "-",
+            i, tanggal, open_time, close_time, symbol, {0:"BUY",1:"SELL",2:"BREAKEVEN",4:"BUY STOP",5:"SELL STOP"}.get(op_type, op_type),
+            f"{entry_price:.5f}" if price_scale > 100 else f"{entry_price:.2f}", 
+            f"{sl_plan:.5f}" if price_scale > 100 else f"{sl_plan:.2f}", 
+            f"{tp_plan:.5f}" if tp_plan > 0 and price_scale > 100 else (f"{tp_plan:.2f}" if tp_plan > 0 else "-"),
             f"{lot:.2f}", f"1:{rr_ratio:.1f}" if rr_ratio != 0 else "-",
-            f"{float(t.get('close_price', 0)):.2f}", f"{actual_pips:+.1f}",
+            f"{float(t.get('close_price', 0)):.5f}" if price_scale > 100 else f"{float(t.get('close_price', 0)):.2f}", 
+            f"{actual_pips:+.1f}",
             status, f"{pnl:+.2f}", f"{current_balance:.2f}", phase_display
         ])
 
     total_trades = wins + losses
     win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
-    avg_win_rr = (win_rr_sum / wins) if wins > 0 else 0
+    avg_win_pips = (win_rr_sum * risk_divisor / wins) if wins > 0 else 0
+    
+    # Menghitung rata-rata pips saat loss
+    loss_pips_sum = 0
+    for r in rows:
+        if r[13] == "❌ LOSS":
+            loss_pips_sum += abs(float(r[12]))
+    avg_loss_pips = (loss_pips_sum / losses) if losses > 0 else 0
+    
+    # RR yang sebenarnya (Win vs Loss)
+    avg_win_rr = (avg_win_pips / avg_loss_pips) if avg_loss_pips > 0 else 0
     profit_factor = (win_pnl / loss_pnl) if loss_pnl > 0 else 0
+    
+    # Expected Value (EV)
+    expected_value_usd = (total_net_pnl / total_trades) if total_trades > 0 else 0
+    expected_value_r = (expected_value_usd / RISK_AMOUNT) if RISK_AMOUNT > 0 else 0
 
     dd_status = "PASS" if max_drawdown <= (INITIAL_BALANCE * 0.1) else "❌ FAILED"
     
@@ -125,9 +150,15 @@ def analyze_file(input_path):
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Win Rate:', f"{win_rate:.1f}%", ''])
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Average Win RR:', f"1:{avg_win_rr:.1f}", ''])
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Profit Factor:', f"{profit_factor:.2f}", ''])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Expected Value ($):', f"${expected_value_usd:.2f}", 'per trade'])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Expected Value (R):', f"{expected_value_r:.2f}R", 'per trade'])
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Max Drawdown:', f"${max_drawdown:.2f}", dd_status])
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Current Balance:', f"${current_balance:.2f}", f"({current_phase if dd_status == 'PASS' else 'FAILED'})"])
         writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Total Cumulative PnL:', f"${total_net_pnl:+.2f}", ''])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', '--- RECOMMENDED LOTS (1% RISK) ---', '', ''])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'XAUUSD (Gold):', '1.00 Lot', '(SL 150 pips)'])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Forex JPY Pairs:', '0.15 Lot', '(SL 100 pips)'])
+        writer.writerow(['', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Forex Standard:', '0.15 Lot', '(SL 100 pips)'])
 
 def main():
     # Cari semua file .txt di direktori saat ini

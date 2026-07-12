@@ -3,8 +3,10 @@ error_reporting(E_ALL);
 ini_set('display_errors', 1);
 ini_set('memory_limit', '128M');
 
-// ── Parse OHLCV (filter 2025+) ───────────────────────────────────────────────
-$csvFile    = __DIR__ . '/XAUUSD60.csv';
+$cfg = require __DIR__ . '/config.php';
+
+// ── Parse OHLCV ───────────────────────────────────────────────────────────────
+$csvFile    = __DIR__ . '/' . $cfg['OHLCV_FILE'];
 $candleData = [];
 $volumeData = [];
 $errors     = [];
@@ -16,7 +18,7 @@ if (!file_exists($csvFile)) {
     while (($line = fgets($h)) !== false) {
         $p = explode("\t", trim($line));
         if (count($p) < 5) continue;
-        if (substr($p[0], 0, 4) < '2025') continue;
+        if (substr($p[0], 0, 4) < $cfg['FILTER_FROM_YEAR']) continue;
         $ts = strtotime($p[0]);
         if (!$ts) continue;
         $o = (float)$p[1]; $hi = (float)$p[2];
@@ -32,9 +34,11 @@ if (!file_exists($csvFile)) {
 $totalBars  = count($candleData);
 $lastCandle = $totalBars > 0 ? $candleData[$totalBars - 1] : null;
 
-// ── Parse Trade Emas.csv ──────────────────────────────────────────────────────
-$tradeFile = __DIR__ . '/Trade Emas.csv';
-$trades    = [];
+// ── Parse Trade file ──────────────────────────────────────────────────────────
+$tradeFile   = __DIR__ . '/' . $cfg['TRADE_FILE'];
+$trades      = [];
+$pairRaw     = strtoupper(trim($cfg['TRADE_PAIR']));
+$filterPairs = ($pairRaw === 'ALL') ? [] : array_map('trim', explode(',', $pairRaw));
 
 if (file_exists($tradeFile)) {
     $h = fopen($tradeFile, 'r');
@@ -44,6 +48,10 @@ if (file_exists($tradeFile)) {
         $p = str_getcsv(trim($line));
         if (count($p) < 14) continue;
         if (!is_numeric(trim($p[0]))) continue; // skip summary/empty rows
+
+        // Filter pair
+        $simbol = strtoupper(trim($p[4]));
+        if (!empty($filterPairs) && !in_array($simbol, $filterPairs)) continue;
 
         $tipe  = strtoupper(trim($p[5]));
         $entry = (float)$p[6];
@@ -79,11 +87,12 @@ if (file_exists($tradeFile)) {
             'pnl'       => trim($p[14]),
             'rr'        => trim($p[10]),
             'tipe'      => $tipe,
+            'simbol'    => $simbol,
             'closeTime' => trim($p[3]),
         ];
     }
     fclose($h);
-    usort($trades, fn($a,$b) => $a['time'] - $b['time']);
+    usort($trades, function($a, $b) { return $a['time'] - $b['time']; });
 }
 
 function fmt($n, $d=3) { return number_format($n, $d, '.', ''); }
@@ -157,7 +166,7 @@ $tradeJson  = json_encode($trades);
 <header>
     <div class="logo">
         <div class="badge">XAUUSD</div>
-        <div class="title">Gold / US Dollar &bull; 1H &bull; 2025–2026</div>
+        <div class="title"><?= htmlspecialchars($cfg['SYMBOL']) ?> &bull; <?= htmlspecialchars($cfg['TIMEFRAME']) ?> &bull; <?= $cfg['FILTER_FROM_YEAR'] ?>+</div>
     </div>
     <span id="file-info">
         <?php if ($totalBars>0): ?>
@@ -202,7 +211,7 @@ $tradeJson  = json_encode($trades);
 </main>
 
 <footer>
-    <span>XAUUSD60.csv &bull; 2025–2026 &bull; <?= $totalBars ?> bars</span>
+    <span><?= htmlspecialchars($cfg['OHLCV_FILE']) ?> &bull; <?= $cfg['FILTER_FROM_YEAR'] ?>+ &bull; <?= $totalBars ?> bars</span>
     <span>&#9650; BUY &nbsp; &#9660; SELL &nbsp; Hover marker = detail</span>
 </footer>
 
@@ -316,6 +325,7 @@ $tradeJson  = json_encode($trades);
             const tpDist  = Math.abs(t.entry - t.tp).toFixed(2);
             html +=
                 row('Trade',     `#${t.no} — ${t.tipe}`) +
+                row('Pair',      t.simbol) +
                 row('Direction', t.direction, t.direction==='BUY'?'up':'down') +
                 row('Status',    t.status, badgeClass(t.status)) +
                 row('PnL',       t.pnl, t.pnl.startsWith('-')?'down':'up') +
